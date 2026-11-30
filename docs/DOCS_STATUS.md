@@ -13,7 +13,7 @@ against the live system in this pass. It is not an endorsement. Prefer reading
 the code (`shopify_token.py`, `classification/engine.py`, the live Supabase
 views) over trusting an unaudited doc.
 
-Last updated: 2026-11-24 (declared runs)
+Last updated: 2026-11-30 (Edelweiss C3; reissue holds)
 
 | Document | Status |
 |---|---|
@@ -505,6 +505,62 @@ numbers in a consumer.
 Also: `override_status` is dropped from `vw_preorder_products` and
 `vw_preorder_release_queue` by the staged Move 1g migration. Consumers must
 select named columns, not `*`, and must not bind to it.
+
+### C3 — edelweiss-service compares our operational date against a bibliographic one (found 2026-11-30)
+
+**Symptom.** The daily "Pub Date Mismatches" digest flagged both reissues as
+`major` / `moved_earlier`:
+
+| Title | ISBN | Ours | Edelweiss | Delta |
+|---|---|---|---|---|
+| Septime (English) | 9781838662202 | 2026-12-16 | 2021-11-10 | −1862 d |
+| A Very Serious Cookbook: Contra Wildair | 9780714876023 | 2026-12-07 | 2018-10-25 | −2965 d |
+
+**Both services are correct.** Those are the editions' real publication dates.
+The 2026-11-24 ruling made `effective_pub_date` the **reissue availability
+date** (Landmine 20), so permanent divergence from Edelweiss is now expected
+for a reissue, and the verifier has no concept of one.
+
+**Where it reads from.** `workers/pubdate_verifier.py` in `edelweiss-service`
+calls `fetch_active_preorders()`, which selects
+`preorder.product_status` where `status = 'active_preorder'`, then passes our
+`effective_pub_date` through as `shopify_pub_date`. **It is not reading Shopify
+at all** — the column name is a misnomer; it is reading the very field we
+repurposed. ISBN comes from `metadata_snapshot.isbn`.
+
+**Resolving the rows in SQL does NOT work.** `PubDateDiscrepancy.to_insert_dict()`
+includes `"status": self.status`, the dataclass default is `"open"`, and
+`cache/supabase.py` upserts that payload `on_conflict="product_id"`. So every
+run rewrites `status` back to `open`. `resolved_by` and `resolved_at` are NOT in
+the payload, so a suppressed row comes back as `open` **carrying a stale
+resolution** — which is also why no resolved-but-still-diverging row has ever
+existed in the table to learn from.
+
+Confirmed in production: rows 74 and 75 were resolved 2026-11-25, and on
+2026-11-30 they were `open` again with `detected_at` advanced to that morning.
+
+**The fix belongs in edelweiss-service**, and there are two, not mutually
+exclusive:
+
+1. **Make `dismissed` sticky.** The schema already allows
+   `status IN ('open','resolved','dismissed')`, which reads as intent:
+   `resolved` = dealt with and may legitimately re-open on a fresh slip,
+   `dismissed` = never tell me again. Skip the upsert (or omit `status` from the
+   payload) when the existing row is `dismissed`. Generic, and useful well
+   beyond reissues.
+2. **Exclude declared reissues** in `fetch_active_preorders()`. The signal is
+   live: `preorder.vw_run_state.has_prior_closed_run`. That service already
+   holds a service-role client on the `preorder` schema, so it needs no new
+   access.
+
+Verified before recommending: `where has_prior_closed_run` returns exactly
+those two products and nothing else, and **all 20 genuine historical mismatches
+in the table have `has_prior_closed_run = false`**, so excluding on it cannot
+mask a real problem.
+
+**Do not "fix" this by moving `effective_pub_date` back.** That would re-break
+classification, the dashboard and the hold semantics for the sake of one
+digest.
 
 ### Open thread
 
@@ -1006,6 +1062,31 @@ columns 1–16 are unchanged in position; 17–22 appended. 211 rows: 2 declared
 **Unchanged by this:** a second run still has no frozen cohort, so
 `fetch_banked_presales` still reads 0 and **Septime must still not be queued
 for release.**
+
+#### Reissue holds set 2026-11-30 (pre-emptive)
+
+`jobs/pub_date_transition.py` sweeps every product whose `effective_pub_date`
+has passed and whose status is not settled, and forces reclassification. Both
+reissues were future-dated, so on **2026-12-07** (Contra Wildair) and
+**2026-12-16** (Septime) they enter that sweep. If the reprint has slipped and
+the title is still in the Preorder collection — which the owner's customer
+experience ruling requires, with the preorder copy — it reclassifies straight
+to `anomaly_stale_collection`: the same false alarm cleared on 2026-11-24, plus
+a dashboard instruction to pull a live campaign from the collection.
+
+Explicit `awaiting_stock` holds were set for both, expiring 30 days past each
+ship date. A hold makes the sweep a no-op and costs nothing if stock lands on
+time.
+
+| Product | Ships | `hold_until` | Committed at the time |
+|---|---|---|---|
+| A Very Serious Cookbook: Contra Wildair | 2026-12-07 | 2027-01-06 | 93 units |
+| Septime (English) | 2026-12-16 | 2027-01-15 | 19 units |
+
+Verified `hold_active: true` for both. **These expire** — if a reprint slips
+past the hold, the anomaly returns, which is the mechanism working as designed
+rather than a bug. Both campaigns were still selling: Contra Wildair went
+88 → 93 units and Septime 17 → 19 between 2026-11-25 and 2026-11-30.
 
 #### Proposed model: run-scoped lifecycle (NOT built — do not build yet)
 
