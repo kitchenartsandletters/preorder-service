@@ -65,3 +65,14 @@ coverage.xml
 # Environment Variables (IMPORTANT: never commit secrets)
 .env
 .env.local
+
+# One-off operator artifacts dropped at the repo root by scripts run by hand.
+# Anchored with a leading slash on purpose: preorder-bulk-importer/assets,
+# preorder-bulk-importer/logs/runs, preorder-bulk-importer/outputs and
+# scripts/recon_out all track images deliberately, and an unanchored pattern
+# would start ignoring them.
+#
+# The CSV pattern matters more than it looks: a personalization export carries
+# customer names and email addresses, so it must never reach a commit.
+/*_state.png
+/personalization_*.csv
