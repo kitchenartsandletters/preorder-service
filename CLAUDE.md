@@ -2,6 +2,10 @@
 
 Conventions for AI assistants (Claude Code and chat) working in this repo. Keep it short and current.
 
+## Start here
+- **`docs/BACKEND_HANDOFF.md`** — orientation, working conventions, what is live right now, and the cross-service interfaces that can be broken silently. Read it before changing anything.
+- **`docs/DOCS_STATUS.md`** — the registry of what is known to be wrong, fixed, or contracted. It wins over any other doc in this repo.
+
 ## Branches & deploys
 - **`main` is the live branch.** Railway auto-deploys on merge to `main`; the branch Railway builds is configured in the Railway dashboard, not in this repo. Changes reach production by merging to `main`.
 - **Open every PR against `main`.** Work on short-lived feature branches off `main` and delete them after merge.
