@@ -13,7 +13,7 @@ against the live system in this pass. It is not an endorsement. Prefer reading
 the code (`shopify_token.py`, `classification/engine.py`, the live Supabase
 views) over trusting an unaudited doc.
 
-Last updated: 2026-11-30 (Edelweiss C3; reissue holds)
+Last updated: 2026-11-30 (Edelweiss C3; edition pub date)
 
 | Document | Status |
 |---|---|
@@ -561,6 +561,49 @@ mask a real problem.
 **Do not "fix" this by moving `effective_pub_date` back.** That would re-break
 classification, the dashboard and the hold semantics for the sake of one
 digest.
+
+#### C3 follow-up, same day: the edition date, and a drift nobody caught
+
+edelweiss-service implemented both fixes (sticky `dismissed`; reissue exclusion
+via `has_prior_closed_run`) and asked for a **per-run edition publication date**
+so a reissue can be compared against its own edition rather than skipped,
+removing the blind spot the exclusion creates. Shipped as
+`db/migrations/2026_11_edition_pub_date.sql`:
+`preorder_run.edition_pub_date` + `edition_pub_date_source`, surfaced as
+`vw_run_state.current_run_edition_pub_date` / `prior_run_edition_pub_date`
+(columns 23-24; 1-22 unchanged in position).
+
+**Septime appeared to have three conflicting original dates. It did not** — they
+are three different kinds of thing:
+
+| Date | What it is |
+|---|---|
+| 2021-08-25 | `run_started_on`, the first recorded order. **Not a publication date**, and the note said so. |
+| 2021-10-20 | **Our** `pub_date` metafield before the retired override moved `effective_pub_date` to 2025-09-30. |
+| 2021-11-10 | **Edelweiss's** publication date for the ISBN. |
+
+Edelweiss wins: it is the authority on publication dates, which is the premise
+of the verifier that raised the question.
+
+**The finding underneath it.** Both titles carried a stale pub date for years
+and nothing caught it — ours said 2018-10-12 against Edelweiss's 2018-10-25
+(13 days), and 2021-10-20 against 2021-11-10 (21 days). **Septime's drift hid
+behind the override**: it moved `effective_pub_date` to 2025-09-30, after which
+the title sat as `historical_preorder`, and the verifier only checks
+`active_preorder`. Retiring the override (Move 1) removed that mask. Worth
+noting as a benefit of Move 1 that was not among its stated reasons.
+
+`edition_pub_date` is a property of the **edition**, not the run: a same-ISBN
+reprint is the same edition, so every run of a product carries the same value.
+It lives on `preorder_run` so that a future reissue under a new ISBN has
+somewhere to put its own. Seeding from Edelweiss makes the verifier's first
+comparison pass trivially; that is intended — thereafter it detects Edelweiss
+changing its record.
+
+**Still open on their side:** `POST /discrepancies/{product_id}/resolve` has no
+admin-key check. The new `/dismiss` route does. That is the Landmine 9 shape —
+an unauthenticated mutating admin route — and it is now the only one left in
+that router.
 
 ### Open thread
 
