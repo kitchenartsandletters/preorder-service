@@ -13,7 +13,7 @@ against the live system in this pass. It is not an endorsement. Prefer reading
 the code (`shopify_token.py`, `classification/engine.py`, the live Supabase
 views) over trusting an unaudited doc.
 
-Last updated: 2026-11-30 (Edelweiss C3; edition pub date)
+Last updated: 2026-11-30 (C3 closed both sides)
 
 | Document | Status |
 |---|---|
@@ -600,10 +600,53 @@ somewhere to put its own. Seeding from Edelweiss makes the verifier's first
 comparison pass trivially; that is intended — thereafter it detects Edelweiss
 changing its record.
 
-**Still open on their side:** `POST /discrepancies/{product_id}/resolve` has no
-admin-key check. The new `/dismiss` route does. That is the Landmine 9 shape —
-an unauthenticated mutating admin route — and it is now the only one left in
-that router.
+#### C3 CLOSED both sides, 2026-11-30 (edelweiss-service PR #1, `c724abe`)
+
+Their side shipped the same day:
+
+- **Lifecycle is sticky.** `status` is no longer written on an update. An open
+  row refreshes; a resolved row is left alone while both dates hold and
+  re-opens with `resolved_by`/`resolved_at` cleared if either moves; a
+  dismissed row is never updated or reported again.
+- **Reissues compare against the edition date.** Where
+  `has_prior_closed_run`, Edelweiss is checked against
+  `current_run_edition_pub_date` rather than `effective_pub_date`. Match →
+  grey "Expected divergence" section, which alone never sends mail. Differ →
+  red "Edition date mismatch" and mail, repeating daily until
+  `preorder_run.edition_pub_date` is corrected **on our side**. No edition date
+  stored → listed as "not stored". Reissue results never reach
+  `pubdate_discrepancies`.
+- **Fail-open kept.** If `vw_run_state` cannot be read, reissues are checked as
+  ordinary titles and the subject and body say the filter was unavailable.
+- **Both `/resolve` and `/dismiss` now require `x-admin-key`.** The Landmine 9
+  shape is gone from that router.
+
+They confirmed our seeded edition dates against their own cache exactly
+(9780714876023 → 2018-10-25, 9781838662202 → 2021-11-10, scraped 2026-11-30),
+and that view columns 1-22 are unchanged with 23-24 appended.
+
+Rows 74 and 75 were **dismissed** through the new route at 16:53 UTC —
+`dismissed`, not `resolved`, because the divergence is permanent and a
+dismissed row is never written again. The route overwrote `resolved_by` with
+`admin`; the reissue explanation was restored alongside the actor. Pass
+`?dismissed_by=` next time.
+
+**Two standing items this creates for us:**
+
+1. An **edition-date mismatch is fixed on our side**, in
+   `preorder_run.edition_pub_date`. Their digest will repeat daily until it is.
+2. **If we rename `has_prior_closed_run` or `current_run_edition_pub_date`, or
+   change what either means, their verifier breaks.** Those two columns are now
+   a cross-service interface, not an internal detail.
+
+**Known limit on their side:** updating a row reads its status and then writes,
+as two steps. Safe only while one verification run happens at a time.
+
+**Tomorrow's 10:00 UTC run is the first against live Edelweiss.** Expected:
+both reissues in the grey section, and no email if nothing else differs. It
+also doubles as the **edelweiss scraper observation** that the credential doc's
+outstanding item 3 waits on before legacy keys can be deactivated on
+`pbkawfoohgjlwxbcteil` — use the edge-log query in that doc.
 
 ### Open thread
 
