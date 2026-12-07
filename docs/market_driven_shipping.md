@@ -133,8 +133,11 @@ What it settles:
   hand-made per-date profiles are empty, so phase 4's "move remaining titles"
   has nothing to move today. The empty profiles (merchant and app) can be
   deleted at leisure.
-- **Still open:** who owns `SHIPPING_REFERENCE_PROFILE_GID`. It was not set in
-  the shell the probe ran in. If it is General, PRE-025 step 2 is required.
+- **The reference profile is General** (merchant-owned): production's
+  `SHIPPING_REFERENCE_PROFILE_GID` is `gid://shopify/DeliveryProfile/47916089477`
+  (owner, 2026-12-07). So every new week profile clones its carrier methods
+  from a merchant profile, and on an MDS shop that read may be stale.
+  PRE-025 step 2 is **required**: point the reference at an app-owned profile.
 - **Outside this service:** the 5 hand-made special profiles are the owner's
   own shipping config, which Shopify turns into market rates on the switch.
   The other apps' profiles are those apps' responsibility. Neither is touched
