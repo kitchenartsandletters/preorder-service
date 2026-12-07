@@ -219,6 +219,8 @@ not create**:
 
 ## Testing on the dev store (PRE-026)
 
+Step-by-step version for the owner: `docs/mds_devstore_runbook.md`.
+
 Everything runs from a terminal except the checkout itself, so the Markets
 settings screens are not needed unless the test fails.
 
