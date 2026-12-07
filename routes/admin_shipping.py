@@ -3,21 +3,24 @@ Admin Shipping Profile Routes
 ==============================
 API endpoints for Workstream 3: Shipping Profile Management.
 
-Provides visibility and control over delivery profiles used for
-per-pub-date shipping cost calculation on preorder products.
+Provides visibility and control over the release-week delivery profiles
+preorder products ship on.
+
+Market-driven shipping (docs/market_driven_shipping.md): writes go only to
+app-owned profiles; a write aimed at a merchant-owned profile returns 409.
+The legacy per-date endpoints (by-date, assign, create-direct) were removed
+in PRE-025 because they could rename or assign into merchant profiles.
 
 Endpoints:
-  GET  /shipping/profiles                           — List all profiles with products
+  GET  /shipping/profiles                           — List all profiles with products (each labelled owner / is_preorder_profile)
   GET  /shipping/profiles/{profile_id}              — Get profile detail
-  GET  /shipping/profiles/by-date/{pub_date}        — Find profile matching a pub date
   GET  /shipping/profiles/reference-preview         — Preview participant config the builder would clone (read-only)
-  POST /shipping/profiles/assign/{product_id}       — Assign product to date-matched profile
   POST /shipping/profiles/week-assign/{product_id}  — Assign one product to its release-week profile
-  POST /shipping/profiles/create-direct             — Create a profile directly from the reference template (bypasses pipeline)
-  POST /shipping/profiles/remove/{product_id}       — Remove product from its profile
+  POST /shipping/profiles/remove/{product_id}       — Remove product from its preorder profile
   GET  /shipping/profiles/week-plan                 — Read-only week-grouping plan (Phase 2 preview)
   POST /shipping/profiles/week-apply                — Apply the week plan for one release week
   POST /shipping/profiles/reconcile                 — Reconcile all active preorders with profiles
+  POST /shipping/profiles/{profile_id}/rename       — Rename an app-owned profile
 """
 
 from __future__ import annotations
@@ -39,14 +42,12 @@ from shopify_client import ShopifyClient
 from services.shipping_profiles import (
     list_shipping_profiles,
     get_profile_detail,
-    find_profile_for_date,
-    find_or_create_profile_for_date,
     assign_product_to_profile,
     remove_product_from_profile,
-    pub_date_to_profile_name,
-    create_profile_from_template,
     preview_reference_clone,
+    rename_profile,
 )
+from services.profile_ownership import MerchantProfileWriteRefused
 from services.week_migration import build_week_plan, apply_week_plan
 from services.week_reconcile import build_week_reconcile
 from services.week_profiles import find_or_create_profile_for_week
@@ -85,12 +86,6 @@ class AssignRequest(BaseModel):
     variant_gid: Optional[str] = None  # If not provided, assigns all variants of the product
 
 
-class CreateProfileRequest(BaseModel):
-    name: str
-    variant_gid: str
-    reference_gid: Optional[str] = None  # override; defaults to SHIPPING_REFERENCE_PROFILE_GID
-
-
 class WeekApplyRequest(BaseModel):
     week_start: str  # YYYY-MM-DD, must be a Sunday
 
@@ -120,39 +115,6 @@ async def list_profiles(ok: bool = Depends(require_admin_token)):
         }
     except Exception as e:
         logger.error(f"Failed to list shipping profiles: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        await client.close()
-
-
-@router.get("/shipping/profiles/by-date/{pub_date}")
-async def get_profile_by_date(pub_date: str, ok: bool = Depends(require_admin_token)):
-    """
-    Find a delivery profile matching a specific pub date.
-    pub_date format: YYYY-MM-DD
-    """
-    try:
-        parsed_date = datetime.strptime(pub_date, "%Y-%m-%d").date()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
-
-    client = ShopifyClient()
-    try:
-        profile = await find_profile_for_date(client, parsed_date)
-        if not profile:
-            return {
-                "found": False,
-                "pub_date": pub_date,
-                "expected_name": pub_date_to_profile_name(parsed_date),
-                "message": "No profile found for this pub date.",
-            }
-        return {
-            "found": True,
-            "pub_date": pub_date,
-            "profile": profile,
-        }
-    except Exception as e:
-        logger.error(f"Failed to find profile for date {pub_date}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         await client.close()
@@ -193,6 +155,8 @@ async def reference_preview(ok: bool = Depends(require_admin_token)):
         }
         return {
             "reference_profile_gid": preview["reference_profile_gid"],
+            "reference_owner": preview.get("reference_owner"),
+            "market_driven_shipping": preview.get("market_driven_shipping"),
             "would_clone": would_clone,
             "raw_zone_methods": zones,
         }
@@ -242,56 +206,6 @@ async def get_profile(profile_id: int, ok: bool = Depends(require_admin_token)):
         await client.close()
 
 
-@router.post("/shipping/profiles/assign/{product_id}")
-async def assign_to_profile(
-    product_id: int,
-    request: AssignRequest,
-    ok: bool = Depends(require_admin_token),
-):
-    """
-    Assign a product to the delivery profile matching the given pub date.
-    If no profile exists for the date, attempts to repurpose an empty
-    historical profile by renaming it.
-    """
-    try:
-        parsed_date = datetime.strptime(request.pub_date, "%Y-%m-%d").date()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
-
-    client = ShopifyClient()
-    try:
-        # Find or create profile for this date
-        profile = await find_or_create_profile_for_date(client, parsed_date, product_id, variant_gid=request.variant_gid)
-
-        # Assign product
-        errors = await assign_product_to_profile(client, profile["profile_gid"], product_id, variant_gid=request.variant_gid,)
-
-        if errors:
-            raise HTTPException(status_code=500, detail={
-                "message": "Failed to assign product to profile",
-                "errors": errors,
-            })
-
-        return {
-            "product_id": product_id,
-            "action": "assigned",
-            "profile_name": profile["name"],
-            "profile_gid": profile["profile_gid"],
-            "pub_date": request.pub_date,
-            "message": f"Product {product_id} assigned to '{profile['name']}' profile.",
-        }
-
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to assign product {product_id} to profile: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        await client.close()
-
-
 @router.post("/shipping/profiles/week-assign/{product_id}")
 async def week_assign_to_profile(
     product_id: int,
@@ -332,53 +246,14 @@ async def week_assign_to_profile(
             "pub_date": request.pub_date,
             "message": f"Product {product_id} assigned to '{profile['name']}'.",
         }
+    except MerchantProfileWriteRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to week-assign product {product_id}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        await client.close()
-
-
-@router.post("/shipping/profiles/create-direct")
-async def create_profile_direct(
-    request: CreateProfileRequest,
-    ok: bool = Depends(require_admin_token),
-):
-    """
-    Create a delivery profile directly from the reference template, attaching
-    the given variant. Bypasses the preorder pipeline (no pub-date / find-or-
-    create logic) — used to provision a profile by hand and to verify the
-    builder in isolation with a throwaway product's variant. Carrier participant
-    config is cloned from SHIPPING_REFERENCE_PROFILE_GID (or the request
-    override). Raises 400 if the reference is unset or would clone an unserviced
-    carrier — nothing is created in that case.
-    """
-    if not request.name or not request.variant_gid:
-        raise HTTPException(status_code=400, detail="name and variant_gid are required")
-
-    client = ShopifyClient()
-    try:
-        created = await create_profile_from_template(
-            client,
-            request.name,
-            request.variant_gid,
-            reference_gid=request.reference_gid,
-        )
-        return {
-            "action": "created",
-            "profile": created,
-            "message": f"Created profile '{created['name']}' ({created['profile_gid']}).",
-        }
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to create profile directly: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         await client.close()
@@ -403,6 +278,8 @@ async def week_apply(request: WeekApplyRequest, ok: bool = Depends(require_admin
     client = ShopifyClient()
     try:
         return await apply_week_plan(client, supabase, ws)
+    except MerchantProfileWriteRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -417,17 +294,19 @@ async def week_apply(request: WeekApplyRequest, ok: bool = Depends(require_admin
 @router.post("/shipping/profiles/remove/{product_id}")
 async def remove_from_profile(product_id: int, ok: bool = Depends(require_admin_token)):
     """
-    Remove a product from its current delivery profile.
+    Remove a product from its current preorder profile.
     The product falls back to the General (default) profile.
-    Finds the product's current profile automatically.
+    Finds the product's current profile automatically. Only this service's
+    own profiles (app-owned, preorder-named) are considered, so a product on a
+    merchant profile or another app's profile (Printful, Printify) is left alone.
     """
     client = ShopifyClient()
     try:
-        # Find which profile this product is on
+        # Find which of our profiles this product is on
         profiles = await list_shipping_profiles(client)
         current_profile = None
         for profile in profiles:
-            if profile["is_default"]:
+            if profile["is_default"] or not profile.get("is_preorder_profile"):
                 continue
             for prod in profile["products"]:
                 if prod["product_id"] == product_id:
@@ -440,7 +319,7 @@ async def remove_from_profile(product_id: int, ok: bool = Depends(require_admin_
             return {
                 "product_id": product_id,
                 "action": "no_change",
-                "message": "Product is not on any date-based shipping profile (already on General).",
+                "message": "Product is not on any preorder shipping profile (already on General).",
             }
 
         # Get variant GIDs for dissociation
@@ -463,6 +342,8 @@ async def remove_from_profile(product_id: int, ok: bool = Depends(require_admin_
 
     except HTTPException:
         raise
+    except MerchantProfileWriteRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to remove product {product_id} from profile: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -502,11 +383,9 @@ async def rename_shipping_profile(
     ok: bool = Depends(require_admin_token),
 ):
     """
-    Rename a delivery profile. Used to repurpose empty profiles for new pub dates,
-    or correct non-standard profile names.
+    Rename an app-owned delivery profile (e.g. correct a non-standard name).
+    Returns 409 for a merchant-owned profile.
     """
-    from services.shipping_profiles import rename_profile
-
     profile_gid = f"gid://shopify/DeliveryProfile/{profile_id}"
     client = ShopifyClient()
     try:
@@ -524,6 +403,8 @@ async def rename_shipping_profile(
         }
     except HTTPException:
         raise
+    except MerchantProfileWriteRefused as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to rename profile {profile_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))

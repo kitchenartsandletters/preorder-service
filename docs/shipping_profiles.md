@@ -55,16 +55,35 @@ is the single definition.
 arrived and belongs on General, whatever its status or inventory sign. Reconcile
 never puts an arrived title back on a week profile.
 
-### Legacy per-date endpoints
+### Ownership: only app-owned profiles are written
+
+Because of Shopify's market-driven shipping (`docs/market_driven_shipping.md`),
+this service writes only to delivery profiles it owns
+(`services/profile_ownership.py`, PRE-025):
+
+- Every profile in `GET /shipping/profiles` carries `owner` (`merchant` or
+  `app`, where `app` means any app, Printful and Printify included) and
+  `is_preorder_profile` (app-owned and named like ours).
+- Assign, remove and rename refuse a merchant-owned profile before sending
+  anything to Shopify (`MerchantProfileWriteRefused`, HTTP 409).
+- The week resolver never adopts a hand-made profile, and prunes a mapping
+  that points at one. Week-plan and reconcile only match app-owned profiles
+  by name.
+- `remove` only looks at this service's own profiles, so a product on another
+  app's profile is left alone.
+
+### Legacy per-date endpoints (removed)
 
 The earlier model put each pub date on its own profile named "Month Day, Year"
 (for example "October 21, 2026") and resolved it by exact name, then by
-repurposing an empty past-dated profile, then by creating one
-(`find_or_create_profile_for_date`). Those endpoints are still mounted but the
-dashboard no longer calls them: `POST /shipping/profiles/assign/{product_id}`,
-`GET /shipping/profiles/by-date/{pub_date}`, and
-`POST /shipping/profiles/create-direct`. Profiles left on the old per-date names
-are what `wrong_profile` and the week plan's emptied list report.
+repurposing an empty past-dated profile, then by creating one. Its endpoints
+(`POST /shipping/profiles/assign/{product_id}`,
+`GET /shipping/profiles/by-date/{pub_date}`,
+`POST /shipping/profiles/create-direct`) and the resolver behind them were
+removed in PRE-025, because repurposing could rename or assign into
+merchant-owned profiles. The dashboard had stopped calling them. Profiles left
+on the old per-date names are what `wrong_profile` and the week plan's emptied
+list report.
 
 ## Canonical profile structure
 
@@ -73,7 +92,8 @@ from live Shopify GraphQL. New profiles replicate it via
 `create_profile_from_template` and `_build_profile_template_input`.
 
 - **Location group:** single location
-  `gid://shopify/Location/40052293765` (Kitchen Arts & Letters)
+  `gid://shopify/Location/40052293765` (Kitchen Arts & Letters).
+  `SHIPPING_LOCATION_GID` overrides it (used on the dev store).
 - **Zones:** two
   - **US** — country `US` with `includeAllProvinces: true` (see below);
     methods `ups_shipping`, `usps`
@@ -126,16 +146,25 @@ World zone (`restOfWorld: true`) needs no provinces.
 
 New profiles do not build their carrier methods from the constants above. The
 create path reads the profile named by `SHIPPING_REFERENCE_PROFILE_GID` (a
-known-good, fully serviced profile with US and World zones, such as General)
-and clones its US and World method definitions: participant services, fees and
-flags. Zone geography stays fixed as described above.
+known-good, fully serviced profile with US and World zones) and clones its US
+and World method definitions: participant services, fees and flags. Zone
+geography stays fixed as described above.
+
+The reference should be the **carrier template**: an empty, app-owned profile
+named "Preorder carrier template (do not delete)", made once by
+`scripts/create_carrier_template.py` from General. Until it is set, the
+reference is General, which is merchant-owned: that only logs a warning while
+the shop is on legacy shipping, and is refused once it is on market-driven
+shipping (its rates would be a stale snapshot).
 
 It refuses rather than creating a half-serviced profile:
 - `SHIPPING_REFERENCE_PROFILE_GID` unset → error.
 - Reference not found, or it yields no serviced US or World zone → error.
+- Reference merchant-owned on a market-driven-shipping shop → error.
 
 `GET /shipping/profiles/reference-preview` shows what would be cloned without
-creating anything, and `week-apply` runs the same check before any create.
+creating anything, plus `reference_owner` and `market_driven_shipping`, and
+`week-apply` runs the same check before any create.
 
 > **Superseded approach (Path A).** Profiles were once created with
 > `participant: { carrierServiceId }` only, letting each carrier account apply
@@ -179,7 +208,7 @@ Create a profile: `deliveryProfileCreate(profile: DeliveryProfileInput!)` — se
 
 Shopify's market-driven shipping becomes mandatory for all shops on
 2027-07-01, and writes to merchant-owned delivery profiles may then succeed
-silently while changing nothing. Whether our week profiles count as app-owned is
-unverified. The audit, the recommended path (an app-owned profile integration)
+silently while changing nothing. The week profiles are app-owned (probe,
+2026-12-07), and the code now writes only to app-owned profiles. The audit, the recommended path (an app-owned profile integration)
 and the phases are in `docs/market_driven_shipping.md`; see also DOCS_STATUS
 Landmine 11. Until that ships, nobody opts the shop into market-driven shipping.

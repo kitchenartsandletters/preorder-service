@@ -100,7 +100,8 @@ retired and read by nothing.
 | `PREORDER_ADMIN_TOKEN` | Admin and internal route auth |
 | `RECLASSIFY_ADMIN_KEY` | `/reclassify` auth |
 | `SHOPIFY_API_KEY`, `GATEWAY_HMAC_SECRET` | Webhook signature checks |
-| `SHIPPING_REFERENCE_PROFILE_GID` | Delivery profile whose carrier setup new week profiles clone |
+| `SHIPPING_REFERENCE_PROFILE_GID` | Delivery profile whose carrier setup new week profiles clone. Should be the app-owned carrier template (`scripts/create_carrier_template.py`); see `docs/market_driven_shipping.md` |
+| `SHIPPING_LOCATION_GID` | Optional. Shipping origin for new profiles; defaults to the Kitchen Arts & Letters location. Set on the dev store |
 | `NYT_PORTAL_URL`, `NYT_PORTAL_USERNAME`, `NYT_PORTAL_PASSWORD` | NYT upload (Playwright; the Docker image installs Chromium for it) |
 | `MAILTRAP_API_TOKEN`, `EMAIL_SENDER`, `EMAIL_RECIPIENTS`, `ADMIN_DASHBOARD_URL` | NYT notification email |
 | `INTL_SOLO_AUTO_TAG` | intl-solo automation switch |

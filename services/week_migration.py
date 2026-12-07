@@ -23,6 +23,7 @@ from services.shipping_profiles import (
     preview_reference_clone,
 )
 from services.week_profiles import find_or_create_profile_for_week
+from services.profile_ownership import load_ownership
 
 logger = logging.getLogger(__name__)
 
@@ -250,7 +251,9 @@ async def build_week_plan(shopify_client: Any, supabase: Any) -> Dict[str, Any]:
     """Read-only: fetch inputs and compute the week plan. Creates nothing."""
     profiles = await list_shipping_profiles(shopify_client)
     non_default = [p for p in profiles if not p.get("is_default")]
-    profiles_by_name = {p["name"]: p for p in non_default}
+    # Only app-owned profiles can be a week's profile (merchant ones are never
+    # adopted or written; see services/profile_ownership.py).
+    profiles_by_name = {p["name"]: p for p in non_default if p.get("owner") != "merchant"}
 
     product_profile_map: Dict[int, Dict[str, str]] = {}
     for p in non_default:
@@ -303,10 +306,13 @@ async def apply_week_plan(shopify_client: Any, supabase: Any, week_start: date) 
     )
     profile_gid = profile["profile_gid"]
 
+    ownership = await load_ownership(shopify_client)
     assigned: List[int] = []
     errors: List[Dict[str, Any]] = []
     for t in titles:
-        errs = await assign_product_to_profile(shopify_client, profile_gid, t["product_id"])
+        errs = await assign_product_to_profile(
+            shopify_client, profile_gid, t["product_id"], ownership=ownership
+        )
         if errs:
             errors.append({"product_id": t["product_id"], "errors": errs})
         else:

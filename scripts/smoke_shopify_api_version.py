@@ -59,6 +59,7 @@ SOURCE_FILES = [
     "shopify_service.py",
     "services/pubdate_service.py",
     "services/shipping_profiles.py",
+    "services/profile_ownership.py",
     "services/shopify_cleanup.py",
     "services/weekly_release_engine.py",
     "routes/admin_preorders.py",
@@ -127,6 +128,10 @@ VARIABLE_FACTORIES: Dict[Key, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     ("services/shipping_profiles.py", "DeliveryProfileDetail"): lambda c: {"id": c["profile_gid"]},
     ("services/shipping_profiles.py", "ReferenceProfileStructure"): lambda c: {"id": c["reference_profile_gid"]},
     ("services/shipping_profiles.py", "ProductVariant"): lambda c: {"id": c["product_gid"]},
+    ("services/shipping_profiles.py", "AvailableCarriers"): lambda c: {
+        "origins": ["gid://shopify/Location/40052293765"],
+    },
+    ("services/profile_ownership.py", "ProfileOwnership"): lambda c: {"cursor": None},
     ("services/shopify_cleanup.py", "ProductCleanupState"): lambda c: {"id": c["product_gid"]},
     ("services/weekly_release_engine.py", "Product"): lambda c: {"id": c["product_gid"]},
     ("services/weekly_release_engine.py", "Orders"): lambda c: {

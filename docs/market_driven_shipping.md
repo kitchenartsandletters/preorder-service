@@ -1,6 +1,7 @@
 # Market-driven shipping: migration plan for shipping profiles
 
-**Status:** Plan. Nothing in this doc is built yet. Tracking: kal-ops
+**Status:** Code for Option A built (PRE-025, 2026-12-07); dev-store
+verification and Shopify's attestation still to do. Tracking: kal-ops
 `PRE-007` (#19) and its sub-issues. Written 2026-12-07 against `main` `3740f39`.
 
 Shopify is moving merchant shipping configuration out of delivery profiles and
@@ -198,6 +199,56 @@ not create**:
    in the shop and overrides per-product assignment. Our model is per-title
    assignment, so the flag is wrong for us.
 
+### What was built (PRE-025, 2026-12-07)
+
+| Step | Done how |
+|---|---|
+| 1. Own every profile we write to | `services/profile_ownership.py`: `assert_writable` refuses any assign, remove or rename on a merchant-owned profile (409), always, not only on MDS. The resolver never adopts a hand-made profile and prunes a mapping to one. Legacy per-date endpoints and resolver removed |
+| 2. App-owned carrier source | `scripts/create_carrier_template.py` makes "Preorder carrier template (do not delete)", an empty app-owned profile cloned from General. A merchant reference warns before MDS and is refused on MDS |
+| 3. Label what we read | `list_shipping_profiles` adds `owner` and `is_preorder_profile`; week-plan and reconcile match only app-owned profiles by name; `remove` only touches our own profiles |
+| 4. Guard writes on MDS | Covered by step 1, which is stricter: merchant writes are refused on every shop |
+| 5. Move remaining titles | Nothing to move (probe, 2026-12-07) |
+
+**Production rollout, in order:**
+1. Before or right after deploy: `python scripts/create_carrier_template.py`
+   (dry run), then `--apply`, against production. It clones from General
+   while the shop is still on legacy shipping.
+2. Set `SHIPPING_REFERENCE_PROFILE_GID` in Railway to the printed GID.
+3. `GET /shipping/profiles/reference-preview` should show
+   `reference_owner: "app"`.
+
+## Testing on the dev store (PRE-026)
+
+Everything runs from a terminal except the checkout itself, so the Markets
+settings screens are not needed unless the test fails.
+
+1. In the dev store admin: note the numeric IDs (the number at the end of the
+   product page's URL) of two products to act as preorder titles A and B, and
+   one in-stock product. All three need a weight and must be on the Online
+   Store sales channel.
+2. Terminal, with the app credentials exported and
+   `SHOP_URL=kal-dev-tx0rl39f.myshopify.com`:
+   ```bash
+   python scripts/create_carrier_template.py --from-available-carriers           # dry run
+   python scripts/create_carrier_template.py --from-available-carriers --apply
+   export SHIPPING_REFERENCE_PROFILE_GID=<printed gid>
+   python scripts/mds_devstore_check.py --product-a <A> --product-b <B> --pub-date 2027-01-20
+   ```
+   The template step builds carrier methods from the store's own carrier
+   services, because the dev store has no app-owned profile to clone yet, and
+   on an MDS shop General can't be trusted. Both scripts pick up the store's
+   only location by themselves (otherwise set `SHIPPING_LOCATION_GID`).
+   The check script refuses to run on a store that is not on market-driven
+   shipping, so it can't touch production, and it never touches Supabase.
+3. On the storefront (Online Store → View, with the dev store's storefront
+   password), try three US carts and note each shipping option and price:
+   A + in-stock, in-stock alone, A alone. The script prints the pass rule:
+   each option for A + in-stock should cost about the other two added together
+   (decision PRE-023, "keep today's charge").
+4. If A alone also shows the store's own market rates, or the mixed cart costs
+   the same as in-stock alone, the test failed: record the prices on PRE-026
+   and we work out how to keep preorder titles out of the market rates.
+
 ### Status (2026-12-07)
 
 - The MDS preview dev store exists (owner, 2026-12-07), the app is installed on
@@ -206,7 +257,10 @@ not create**:
 - Owner confirmed today's checkout behavior: a preorder in a domestic cart adds
   its own carrier shipping on top of the in-stock title's. International carts
   can't mix a preorder with anything else (intl-solo, `docs/intl_solo.md`), so
-  the mixed-cart question is domestic only. The choice of target is PRE-023.
+  the mixed-cart question is domestic only.
+- **Decision (owner, 2026-12-07, PRE-023): keep today's charge.** A preorder
+  in a domestic cart adds its own carrier-calculated shipping on top of the
+  in-stock title's. That is the pass/fail target for the dev-store test.
 
 ### Caveats to test before relying on Option A
 

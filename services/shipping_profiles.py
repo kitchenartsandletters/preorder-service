@@ -3,18 +3,22 @@ Shopify Shipping Profile Service
 =================================
 Manages delivery profile operations for preorder products.
 
-Profile naming convention: "Month Day, Year" (e.g., "May 5, 2026")
-Products are assigned to date-based shipping profiles for per-pub-date
-fulfillment costing. At pub date, products are removed and fall back
-to the General profile.
+The Shopify primitive layer under the week model (services/week_profiles.py).
+Products are assigned to release-week profiles ("Week of …"); at pub date or
+arrival they are removed and fall back to the General profile.
 
 Operations:
-- List all delivery profiles with their products
-- Find/match profile by pub date
+- List all delivery profiles with their products, labelled by owner
 - Assign product variant to a profile
 - Remove product variant from a profile (dissociate)
-- Rename an empty profile for reuse
+- Rename a profile
 - Create a new profile from template (cloning zone structure)
+- Create the empty app-owned carrier template profile
+
+Market-driven shipping (docs/market_driven_shipping.md): every write goes
+only to app-owned profiles (services/profile_ownership.py). The legacy
+per-date resolver, which could rename or assign into merchant profiles, was
+removed in PRE-025.
 
 Create-from-template clones the carrier participant configuration
 (participantServices and fees) from a known-good reference profile at create
@@ -34,18 +38,42 @@ import os
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
+from services.profile_ownership import (
+    CARRIER_TEMPLATE_NAME,
+    Ownership,
+    assert_writable,
+    is_preorder_profile_name,
+    load_ownership,
+)
+
 logger = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────
 # Constants
 # ──────────────────────────────────────────────
 
-LOCATION_GID = "gid://shopify/Location/40052293765"  # Kitchen Arts & Letters, Inc.
+# The shipping origin for every preorder profile. Production default is the
+# Kitchen Arts & Letters location; SHIPPING_LOCATION_GID overrides it (e.g. on
+# the market-driven shipping dev store, which has its own location).
+DEFAULT_LOCATION_GID = "gid://shopify/Location/40052293765"  # Kitchen Arts & Letters, Inc.
+LOCATION_GID_ENV = "SHIPPING_LOCATION_GID"
+
+
+def location_gid() -> str:
+    return os.getenv(LOCATION_GID_ENV) or DEFAULT_LOCATION_GID
+
+
+# Kept for callers that import the constant; prefer location_gid().
+LOCATION_GID = DEFAULT_LOCATION_GID
 
 # The reference profile whose carrier participant config (services/fees/flags)
-# new date profiles are cloned from. Must be a known-good, fully-serviced
-# profile with US + World zones (e.g. the General profile, or a blessed date
-# profile). Set in the environment; the create path raises if it is unset.
+# new week profiles are cloned from. Must be a known-good, fully-serviced
+# profile with US + World zones. Under market-driven shipping it must be
+# APP-owned: the carrier template (CARRIER_TEMPLATE_NAME) made by
+# scripts/create_carrier_template.py. A merchant-owned reference (e.g. General)
+# only logs a warning while the shop is on legacy shipping, and is refused once
+# the shop is on market-driven shipping. Set in the environment; the create
+# path raises if it is unset.
 REFERENCE_PROFILE_GID_ENV = "SHIPPING_REFERENCE_PROFILE_GID"
 
 
@@ -376,7 +404,7 @@ def _reference_zone_methods_from_payload(profile: Dict[str, Any]) -> Dict[str, L
 
 def _build_profile_template_input(
     name: str,
-    variant_gid: str,
+    variant_gid: Optional[str],
     reference_zone_methods: Dict[str, List[Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """
@@ -405,12 +433,11 @@ def _build_profile_template_input(
             "refusing to create an unserviced World zone."
         )
 
-    return {
+    profile_input: Dict[str, Any] = {
         "name": name,
-        "variantsToAssociate": [variant_gid],
         "locationGroupsToCreate": [
             {
-                "locations": [LOCATION_GID],
+                "locations": [location_gid()],
                 "zonesToCreate": [
                     {
                         "name": "US",
@@ -431,18 +458,49 @@ def _build_profile_template_input(
             }
         ],
     }
+    if variant_gid:
+        profile_input["variantsToAssociate"] = [variant_gid]
+    return profile_input
+
+
+def check_reference_owner(ownership: Ownership, reference_gid: str) -> str:
+    """Return the reference's owner; refuse a merchant-owned one on an MDS shop.
+
+    On a market-driven-shipping shop a merchant profile's zones and rates are a
+    stale snapshot, so cloning from it would copy config checkout no longer
+    uses. Before the move it still works, so we only warn.
+    """
+    owner = ownership.owner(reference_gid)
+    if owner == "merchant":
+        if ownership.market_driven_shipping:
+            raise ValueError(
+                f"Reference profile {reference_gid} is merchant-owned and the shop is on "
+                f"market-driven shipping, so its rates may be stale. Point "
+                f"{REFERENCE_PROFILE_GID_ENV} at the app-owned carrier template "
+                f"(scripts/create_carrier_template.py)."
+            )
+        logger.warning(
+            f"[reference] {reference_gid} is merchant-owned. Works before market-driven "
+            f"shipping, refused after it; switch {REFERENCE_PROFILE_GID_ENV} to the "
+            f"app-owned carrier template (PRE-025)."
+        )
+    return owner
 
 
 async def _fetch_reference_zone_methods(
     client: Any,
     reference_gid: str,
+    ownership: Optional[Ownership] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Read the reference profile and return cloned US + World method inputs.
 
     Raises if the reference is missing or does not yield serviced US and World
     zones — so a bad reference blocks creation rather than producing an empty
-    profile.
+    profile — or if it is merchant-owned on a market-driven-shipping shop.
     """
+    if ownership is None:
+        ownership = await load_ownership(client)
+    check_reference_owner(ownership, reference_gid)
     result = await client.graphql(
         query=REFERENCE_PROFILE_QUERY,
         variables={"id": reference_gid},
@@ -487,6 +545,16 @@ async def create_profile_from_template(
 
     zone_methods = await _fetch_reference_zone_methods(client, reference_gid)
     profile_input = _build_profile_template_input(name, variant_gid, zone_methods)
+    return await _create_profile(client, name, profile_input, product_count=1)
+
+
+async def _create_profile(
+    client: Any,
+    name: str,
+    profile_input: Dict[str, Any],
+    product_count: int,
+) -> Dict[str, Any]:
+    """Send deliveryProfileCreate. The new profile belongs to this app."""
 
     result = await client.graphql(
         query=CREATE_PROFILE_MUTATION,
@@ -514,9 +582,112 @@ async def create_profile_from_template(
         "profile_id": _extract_product_id(created["id"]),
         "name": created["name"],
         "pub_date": None,  # caller sets this
-        "product_count": 1,
+        "product_count": product_count,
         "products": [],
     }
+
+
+AVAILABLE_CARRIERS_QUERY = """
+query AvailableCarriers($origins: [ID!]!) {
+  availableCarrierServices {
+    carrierService {
+      id
+      name
+      active
+      usServices: availableServicesForCountries(origins: $origins, countryCodes: [US], restOfWorld: false) { name }
+      worldServices: availableServicesForCountries(origins: $origins, restOfWorld: true) { name }
+    }
+    locations { id }
+  }
+}
+"""
+
+
+def _zone_methods_from_carriers_payload(
+    entries: List[Dict[str, Any]],
+    origin_gid: str,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Build US + World carrier methods from availableCarrierServices, with every
+    offered service active. Used where no app-owned profile exists to clone
+    from yet (the market-driven-shipping dev store). Pure; unit-tested."""
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    for e in entries or []:
+        cs = e.get("carrierService") or {}
+        if not cs.get("id") or not cs.get("active", True):
+            continue
+        loc_ids = {l.get("id") for l in (e.get("locations") or [])}
+        if origin_gid not in loc_ids:
+            continue
+        for zone, key in (("US", "usServices"), ("World", "worldServices")):
+            names = [x.get("name") for x in (cs.get(key) or []) if x.get("name")]
+            if not names:
+                continue
+            result.setdefault(zone, []).append({
+                "name": cs.get("name") or "shipping",
+                "active": True,
+                "participant": {
+                    "carrierServiceId": cs["id"],
+                    "participantServices": [{"name": n, "active": True} for n in names],
+                },
+            })
+    return result
+
+
+async def zone_methods_from_available_carriers(client: Any) -> Dict[str, List[Dict[str, Any]]]:
+    origin = location_gid()
+    result = await client.graphql(query=AVAILABLE_CARRIERS_QUERY, variables={"origins": [origin]}) or {}
+    methods = _zone_methods_from_carriers_payload(result.get("availableCarrierServices") or [], origin)
+    if not methods.get("US") or not methods.get("World"):
+        raise ValueError(
+            f"No carrier services cover both US and World from {origin} "
+            f"(got zones: {sorted(methods)}). Set {LOCATION_GID_ENV} to the store's "
+            f"shipping location and enable carrier-calculated rates."
+        )
+    return methods
+
+
+async def create_carrier_template(
+    client: Any,
+    source_gid: Optional[str] = None,
+    apply: bool = False,
+    from_available_carriers: bool = False,
+) -> Dict[str, Any]:
+    """Create the empty, app-owned carrier template profile (PRE-025 step 2).
+
+    Clones US + World carrier methods from `source_gid` (default: the current
+    SHIPPING_REFERENCE_PROFILE_GID, e.g. General) into a new profile named
+    CARRIER_TEMPLATE_NAME with no products. Point SHIPPING_REFERENCE_PROFILE_GID
+    at the result; from then on new week profiles clone from a profile this app
+    owns. Idempotent: an existing app-owned template is returned, not duplicated.
+    Dry run unless apply=True. A merchant source is refused on an MDS shop
+    (stale), so run this before the shop moves.
+    """
+    ownership = await load_ownership(client)
+    existing = [
+        p for p in await list_shipping_profiles(client, ownership=ownership)
+        if p["name"] == CARRIER_TEMPLATE_NAME and p["owner"] == "app"
+    ]
+    if existing:
+        return {"action": "exists", "profile_gid": existing[0]["profile_gid"],
+                "name": CARRIER_TEMPLATE_NAME}
+
+    if from_available_carriers:
+        source_gid = "availableCarrierServices"
+        zone_methods = await zone_methods_from_available_carriers(client)
+    else:
+        source_gid = source_gid or os.getenv(REFERENCE_PROFILE_GID_ENV)
+        if not source_gid:
+            raise ValueError(f"No source profile: pass one or set {REFERENCE_PROFILE_GID_ENV}.")
+        zone_methods = await _fetch_reference_zone_methods(client, source_gid, ownership)
+    profile_input = _build_profile_template_input(CARRIER_TEMPLATE_NAME, None, zone_methods)
+    if not apply:
+        return {"action": "dry_run", "source_gid": source_gid,
+                "source_owner": (ownership.owner(source_gid)
+                                 if source_gid.startswith("gid://") else "store carriers"),
+                "name": CARRIER_TEMPLATE_NAME, "zones": zone_methods}
+    created = await _create_profile(client, CARRIER_TEMPLATE_NAME, profile_input, product_count=0)
+    return {"action": "created", "profile_gid": created["profile_gid"],
+            "name": created["name"], "source_gid": source_gid}
 
 async def preview_reference_clone(
     client: Any,
@@ -535,9 +706,12 @@ async def preview_reference_clone(
         raise ValueError(
             f"{REFERENCE_PROFILE_GID_ENV} is not set — nothing to preview."
         )
-    zone_methods = await _fetch_reference_zone_methods(client, reference_gid)
+    ownership = await load_ownership(client)
+    zone_methods = await _fetch_reference_zone_methods(client, reference_gid, ownership)
     return {
         "reference_profile_gid": reference_gid,
+        "reference_owner": ownership.owner(reference_gid),
+        "market_driven_shipping": ownership.market_driven_shipping,
         "zones": zone_methods,
     }
 
@@ -586,11 +760,22 @@ def _parse_profile_node(node: Dict) -> Dict[str, Any]:
 # Shopify operations
 # ──────────────────────────────────────────────
 
-async def list_shipping_profiles(client: Any) -> List[Dict[str, Any]]:
+async def list_shipping_profiles(
+    client: Any,
+    ownership: Optional[Ownership] = None,
+) -> List[Dict[str, Any]]:
     """
     List all delivery profiles with their assigned products.
-    Paginates through all profiles.
+    Paginates through all profiles. Each profile carries `owner`
+    ("merchant" | "app", where "app" means any app) and `is_preorder_profile`
+    (app-owned AND named the way this service names its profiles).
+
+    On a market-driven-shipping shop a merchant profile's contents may be a
+    stale snapshot; callers that act on membership should use only
+    is_preorder_profile profiles.
     """
+    if ownership is None:
+        ownership = await load_ownership(client)
     profiles = []
     cursor = None
     has_next = True
@@ -602,7 +787,12 @@ async def list_shipping_profiles(client: Any) -> List[Dict[str, Any]]:
         )
         edges = result.get("deliveryProfiles", {}).get("edges", [])
         for edge in edges:
-            profiles.append(_parse_profile_node(edge["node"]))
+            parsed = _parse_profile_node(edge["node"])
+            parsed["owner"] = ownership.owner(parsed["profile_gid"])
+            parsed["is_preorder_profile"] = (
+                parsed["owner"] == "app" and is_preorder_profile_name(parsed["name"])
+            )
+            profiles.append(parsed)
         has_next = result.get("deliveryProfiles", {}).get("pageInfo", {}).get("hasNextPage", False)
         if has_next and edges:
             cursor = edges[-1]["cursor"]
@@ -620,21 +810,6 @@ async def get_profile_detail(client: Any, profile_gid: str) -> Dict[str, Any]:
     if not profile:
         raise ValueError(f"Delivery profile not found: {profile_gid}")
     return _parse_profile_node(profile)
-
-
-async def find_profile_for_date(client: Any, pub_date: date) -> Optional[Dict[str, Any]]:
-    """
-    Find a delivery profile matching the given pub date by name convention.
-    Returns the profile dict or None if no match found.
-    """
-    target_name = pub_date_to_profile_name(pub_date)
-    profiles = await list_shipping_profiles(client)
-
-    for profile in profiles:
-        if profile["name"] == target_name:
-            return profile
-
-    return None
 
 
 async def get_variant_gid_for_product(client: Any, product_id: int) -> str:
@@ -660,13 +835,16 @@ async def assign_product_to_profile(
     profile_gid: str,
     product_id: int,
     variant_gid: Optional[str] = None,
+    ownership: Optional[Ownership] = None,
 ) -> List[Dict]:
     """
     Assign a product (via its first variant) to a delivery profile.
     If the product is currently on a different profile, Shopify
     automatically moves it.
     Returns list of userErrors (empty on success).
+    Raises MerchantProfileWriteRefused if the profile is merchant-owned.
     """
+    assert_writable(ownership or await load_ownership(client), profile_gid, "assign a product to")
     if not variant_gid:
         variant_gid = await get_variant_gid_for_product(client, product_id)
 
@@ -692,12 +870,15 @@ async def remove_product_from_profile(
     client: Any,
     profile_gid: str,
     product_id: int,
+    ownership: Optional[Ownership] = None,
 ) -> List[Dict]:
     """
     Remove a product (via its first variant) from a delivery profile.
     The product falls back to the General profile.
     Returns list of userErrors (empty on success).
+    Raises MerchantProfileWriteRefused if the profile is merchant-owned.
     """
+    assert_writable(ownership or await load_ownership(client), profile_gid, "remove a product from")
     variant_gid = await get_variant_gid_for_product(client, product_id)
 
     result = await client.graphql(
@@ -722,11 +903,14 @@ async def rename_profile(
     client: Any,
     profile_gid: str,
     new_name: str,
+    ownership: Optional[Ownership] = None,
 ) -> List[Dict]:
     """
-    Rename a delivery profile. Used to repurpose empty profiles for new pub dates.
+    Rename a delivery profile (dashboard name corrections).
     Returns list of userErrors (empty on success).
+    Raises MerchantProfileWriteRefused if the profile is merchant-owned.
     """
+    assert_writable(ownership or await load_ownership(client), profile_gid, "rename")
     result = await client.graphql(
         query=UPDATE_PROFILE_MUTATION,
         variables={
@@ -743,68 +927,3 @@ async def rename_profile(
     else:
         logger.info(f"Renamed profile {profile_gid} to '{new_name}'")
     return errors
-
-
-async def find_or_create_profile_for_date(
-    client: Any,
-    pub_date: date,
-    product_id: int,
-    variant_gid: Optional[str] = None,
-) -> Dict[str, Any]:
-    """
-    Find an existing profile for the given pub date, repurpose an empty
-    historical profile, or create a new one from template.
-
-    Strategy:
-    1. Look for a profile named exactly "Month Day, Year" for the pub date.
-    2. If not found, look for any non-default empty profile (0 products)
-       whose name parses as a past date, and rename it to the pub date name.
-    3. If no empty profiles available, create a new profile from template
-       with the canonical US + World zone structure.
-
-    Returns the profile dict.
-    """
-    target_name = pub_date_to_profile_name(pub_date)
-    profiles = await list_shipping_profiles(client)
-
-    # 1. Exact match
-    for profile in profiles:
-        if profile["name"] == target_name:
-            return profile
-
-    # 2. Find empty historical profile to repurpose
-    today = date.today()
-    empty_candidates = []
-    for profile in profiles:
-        if profile["is_default"]:
-            continue
-        if profile["product_count"] > 0:
-            continue
-        # Parse date from name
-        profile_date = profile_name_to_date(profile["name"])
-        if profile_date and profile_date < today:
-            empty_candidates.append((profile_date, profile))
-
-    if empty_candidates:
-        # Use the oldest empty profile
-        empty_candidates.sort(key=lambda x: x[0])
-        _, chosen = empty_candidates[0]
-
-        logger.info(f"Repurposing empty profile '{chosen['name']}' → '{target_name}'")
-        errors = await rename_profile(client, chosen["profile_gid"], target_name)
-        if errors:
-            raise ValueError(f"Failed to rename profile: {errors}")
-
-        # Refresh the profile data
-        chosen["name"] = target_name
-        chosen["pub_date"] = pub_date.isoformat()
-        return chosen
-
-    # 3. No empty profiles available — create a new one from template
-    logger.info(f"[find_or_create] reached step 3 create for '{target_name}' product={product_id}")
-    if not variant_gid:
-        variant_gid = await get_variant_gid_for_product(client, product_id)
-    logger.info(f"[find_or_create] variant_gid={variant_gid}")
-    created = await create_profile_from_template(client, target_name, variant_gid)
-    created["pub_date"] = pub_date.isoformat()
-    return created
