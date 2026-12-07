@@ -1,16 +1,17 @@
 """
 classification/engine.py
 
-Preorder Classification Engine (Scaffolding Only)
+Preorder Classification Engine.
 
-This file defines the public classifier entry point:
-    classify_preorder_product(product: ProductMetadata) -> ClassificationResult
+Public entry point:
+    classify_preorder_product(product: ClassificationInput) -> ClassificationResult
 
-IMPORTANT:
-- This file intentionally DOES NOT implement classification logic.
-- All TODO blocks reference the canonical rules in the
-  "Preorder Classification Specification.md" contract.
-- The implementation will be added in a later step once pytest scaffolding is prepared.
+Assigns exactly one status: active_preorder, early_stock_arrival,
+historical_preorder, an anomaly_* status, or not_a_preorder_product. This file
+is the source of truth for the rules. "docs/Preorder Classification
+Specification.md" predates several changes (anomaly_stale_collection, explicit
+holds, inventory-arrival gates) and is not yet re-verified against this file;
+see docs/DOCS_STATUS.md.
 """
 
 from __future__ import annotations
