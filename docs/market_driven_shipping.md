@@ -108,18 +108,56 @@ railway run -- env SHOP_URL=<dev-store>.myshopify.com python scripts/probe_mds_o
 Record the result (profile GID, name, owner, whether it holds titles) in this
 doc. Profile GIDs and names are fine to record; nothing else from the shop.
 
+## Probe results (2026-12-07)
+
+Run by the owner with `scripts/probe_mds_ownership.py`. "App-owned" means not
+merchant-owned; Shopify does not say which app, so profiles from other apps
+appear there too.
+
+**Production store** (`marketDrivenShipping=False`): 58 profiles, 23
+merchant-owned, 35 app-owned.
+
+| Group | Owner | Count | Holding titles |
+|---|---|---|---|
+| Week profiles ("Week of …") | app (this service) | 24 | 6, one title each |
+| Per-date profiles this service created (IDs 8458…–8462…, e.g. "October 21, 2026") | app (this service) | 7 | none |
+| Profiles from other apps (Printful ×2, Printify, "Economy-Standard: Monster Digital") | app (other apps) | 4 | yes, their own products |
+| General (default) | merchant | 1 | the rest of the catalog |
+| Hand-made per-date profiles ("August 1, 2026" … "November 3, 2026") | merchant | 17 | none |
+| Hand-made special profiles ("Non-Media Mail Items", "Citymeals", "Danyaki Apron", "Disfrutar Vol 3", "El Celler de Can Roca: Menu Degustacion 2021") | merchant | 5 | 14 variants in all |
+
+What it settles:
+- **The week profiles are app-owned**, so they keep working on an MDS shop.
+  Option A stands.
+- **No preorder title sits on a merchant-owned per-date profile.** All 17
+  hand-made per-date profiles are empty, so phase 4's "move remaining titles"
+  has nothing to move today. The empty profiles (merchant and app) can be
+  deleted at leisure.
+- **Still open:** who owns `SHIPPING_REFERENCE_PROFILE_GID`. It was not set in
+  the shell the probe ran in. If it is General, PRE-025 step 2 is required.
+- **Outside this service:** the 5 hand-made special profiles are the owner's
+  own shipping config, which Shopify turns into market rates on the switch.
+  The other apps' profiles are those apps' responsibility. Neither is touched
+  by this service.
+
+**Dev store** `kal-dev-tx0rl39f` (`marketDrivenShipping=True`): only General
+(merchant, 26 variants).
+
+**Scopes** (same app on both stores): `read_shipping`, `write_shipping`,
+`read_markets`, `read_product_listings` present; `write_markets` absent.
+Option A needs nothing new; `read_markets` lets tests read market rates.
+
 ## Access scopes
 
 Scopes are configured on the app in the Shopify Dev Dashboard, not in this repo,
-and the session that wrote this plan had no store credentials, so the live list
-is **not yet confirmed**. The probe above reads it.
+and was read by the probe on 2026-12-07 (results above).
 
 | Path | Scopes needed | Have it? |
 |---|---|---|
 | Today's delivery-profile reads and writes | `read_shipping`, `write_shipping` | Yes, implied by the live create path |
 | **Option A** (recommended, below) | No new scopes | — |
 | Detect MDS (`shop.features.marketDrivenShipping`) | none beyond today's | Yes, the smoke script already reads it |
-| Read market rates (`Market.delivery`) for testing or comparison | `read_markets` | Unknown |
+| Read market rates (`Market.delivery`) for testing or comparison | `read_markets` | Yes (probe, 2026-12-07) |
 | Option B writes (`marketCreate`/`marketUpdate`) | `read_markets`, `write_markets` | Not needed for Option A |
 | Contextual Product Feeds (reader Option A) | `read_product_listings`, and the app must be a sales channel | Not needed |
 
