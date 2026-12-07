@@ -93,6 +93,18 @@ query OwnershipProbe {
 }
 ```
 
+`scripts/probe_mds_ownership.py` runs exactly this, read-only, and prints a
+table (owner, default, variant count, `coversAllItems`, GID, name) plus the MDS
+flag, the app's scopes and the owner of `SHIPPING_REFERENCE_PROFILE_GID`. It
+needs `SHOP_URL`, `SHOPIFY_CLIENT_ID` and `SHOPIFY_CLIENT_SECRET`:
+
+```bash
+# production, with Railway's env
+railway run python scripts/probe_mds_ownership.py
+# the MDS preview dev store: same app credentials, different store
+railway run -- env SHOP_URL=<dev-store>.myshopify.com python scripts/probe_mds_ownership.py
+```
+
 Record the result (profile GID, name, owner, whether it holds titles) in this
 doc. Profile GIDs and names are fine to record; nothing else from the shop.
 
@@ -144,6 +156,16 @@ not create**:
 6. **Do not use `coversAllItems`.** It applies a profile's rates to every item
    in the shop and overrides per-product assignment. Our model is per-title
    assignment, so the flag is wrong for us.
+
+### Status (2026-12-07)
+
+- The MDS preview dev store exists (owner, 2026-12-07), the app is installed on
+  it, and carrier rates (USPS, UPS, DHL) are set for its US and international
+  markets. Tracked in PRE-024.
+- Owner confirmed today's checkout behavior: a preorder in a domestic cart adds
+  its own carrier shipping on top of the in-stock title's. International carts
+  can't mix a preorder with anything else (intl-solo, `docs/intl_solo.md`), so
+  the mixed-cart question is domestic only. The choice of target is PRE-023.
 
 ### Caveats to test before relying on Option A
 
