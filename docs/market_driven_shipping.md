@@ -1,7 +1,11 @@
 # Market-driven shipping: migration plan for shipping profiles
 
-**Status:** Code for Option A built (PRE-025, 2026-12-07); dev-store
-verification and Shopify's attestation still to do. Tracking: kal-ops
+**Status: done (2026-12-07).** Option A built (PRE-025), verified on the
+preview dev store (PRE-026, pass), and Shopify's compatibility
+self-attestation submitted by the owner for "Market-driven shipping" via the
+"app-owned delivery profile" path. Shopify can now move the shop when it is
+ready; a manual opt-in is no longer a breakage risk. Split shipping and
+ship-and-pickup were not attested. Tracking: kal-ops
 `PRE-007` (#19) and its sub-issues. Written 2026-12-07 against `main` `3740f39`.
 
 Shopify is moving merchant shipping configuration out of delivery profiles and
