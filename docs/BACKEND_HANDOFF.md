@@ -116,12 +116,6 @@ dates above, the anomaly returns — that is the mechanism working, not a bug.
 
 ## Open work, roughly in the order I would take it
 
-0. **Market-driven shipping (top priority, set by the owner 2026-12-07)** —
-   move the shipping-profile system off merchant delivery profiles before
-   2027-07-01. Shopify's merchant rollout began 2026-10-01, so a manual opt-in
-   would break us today; nobody opts the shop in. Plan and audit:
-   `docs/market_driven_shipping.md`. Tracking: kal-ops PRE-007 (#19) and its
-   sub-issues.
 1. **Landmine 22** — every fulfillment in the ledger is dated at order-creation
    time (7,830 of 7,830 rows). Reorder the `orders/fulfilled` candidates in
    `pick_occurred_at` so the fulfillment's own timestamp wins. A few lines plus a
