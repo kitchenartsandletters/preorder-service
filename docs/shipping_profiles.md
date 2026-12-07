@@ -1,31 +1,76 @@
 # Shipping Profile Management
 
-How the preorder system creates and manages Shopify delivery profiles for
-date-based preorder fulfillment. Lives in `services/shipping_profiles.py`,
-exposed through `routes/admin_shipping.py`, and driven from the Preorders →
-Shipping Profiles area of the admin-dashboard.
+How the preorder system groups preorder titles onto Shopify delivery profiles.
+Code: `services/release_week.py`, `services/week_profiles.py`,
+`services/week_migration.py`, `services/week_reconcile.py`, on top of the
+Shopify primitive layer in `services/shipping_profiles.py`. Exposed through
+`routes/admin_shipping.py` under `/admin/preorders/shipping/profiles`, and
+driven from the Preorders → Shipping Profiles screen of the admin-dashboard,
+which renders the results read-only.
+
+Last verified against `main` 2026-12-07.
 
 ## Purpose
 
-Preorder books are grouped onto date-based delivery profiles named
-"Month Day, Year" (e.g. "October 21, 2026") so fulfillment costs can be
-tracked per pub date. At pub date a product is removed from its date profile
-and falls back to the General profile.
+Preorder titles are grouped onto delivery profiles so fulfillment can be
+tracked and priced per release. Since the week model, **one profile holds every
+preorder whose pub date falls in the same Sunday–Saturday release week**. When
+a title arrives or its pub date passes, it comes off its week profile and falls
+back to the General (default) profile.
 
-## Profile resolution order
+The week is the same Sun–Sat week NYT reporting uses; `services/release_week.py`
+is the single definition.
 
-`find_or_create_profile_for_date(client, pub_date, product_id, variant_gid=None)`:
+## The week model (live)
 
-1. **Exact match** — a profile already named for the pub date.
-2. **Repurpose** — rename an empty, non-default profile whose name parses as a
-   past date.
-3. **Create from template** — mint a new profile with the canonical structure
-   below (added because the store can run out of empty profiles to repurpose).
+- **Key.** A release week is identified by its `week_start` (the Sunday). The
+  week↔profile mapping lives in `preorder.shipping_profile_week`
+  (`profile_gid` primary key, `week_start` unique). There is no DDL for this
+  table in `db/migrations/`; it exists only in production.
+- **Name.** Display only, derived from `week_start` by `week_profile_name`:
+  `Week of Aug 2–8, 2026`, `Week of Aug 30 – Sep 5, 2026`,
+  `Week of Dec 28, 2025 – Jan 3, 2026`. Never parse a name back into a date.
+- **Resolution** (`find_or_create_profile_for_week`), for a title's pub date:
+  1. **Mapping table.** If the week maps to a profile that still exists, use
+     it. A mapping whose Shopify profile was deleted is pruned, and resolution
+     falls through.
+  2. **Adopt by name.** A non-default profile already named for the week but
+     not mapped (for example, made by hand) is recorded and used.
+  3. **Create.** Mint a new profile from the template below, record the
+     mapping, use it.
+
+### Endpoints the dashboard calls
+
+| Endpoint | Does |
+|---|---|
+| `GET /shipping/profiles` | List all delivery profiles |
+| `POST /shipping/profiles/reconcile` | Read-only. Buckets active preorders against their week profile: `correctly_assigned`, `wrong_profile` (still on an old per-date profile, which is the migration to-do list), `arrived_should_detach`, `should_be_removed` (pub date passed), `exempt`, plus a `migration` progress block |
+| `GET /shipping/profiles/week-plan` | Read-only. Which week profiles are needed, which titles move where, which per-date profiles would empty |
+| `POST /shipping/profiles/week-apply` | Body `{week_start}` (must be a Sunday). Applies the plan for **one** week: ensures the profile exists, then assigns every title in that week. Preflights the reference clone before any create |
+| `POST /shipping/profiles/week-assign/{product_id}` | Body `{pub_date, variant_gid?}`. The per-title counterpart to week-apply |
+| `POST /shipping/profiles/remove/{product_id}` | Detach a title (it falls back to General) |
+| `POST /shipping/profiles/{profile_id}/rename` | Rename a profile |
+
+**Arrival wins.** A title with a live `inventory_arrival` record has physically
+arrived and belongs on General, whatever its status or inventory sign. Reconcile
+never puts an arrived title back on a week profile.
+
+### Legacy per-date endpoints
+
+The earlier model put each pub date on its own profile named "Month Day, Year"
+(for example "October 21, 2026") and resolved it by exact name, then by
+repurposing an empty past-dated profile, then by creating one
+(`find_or_create_profile_for_date`). Those endpoints are still mounted but the
+dashboard no longer calls them: `POST /shipping/profiles/assign/{product_id}`,
+`GET /shipping/profiles/by-date/{pub_date}`, and
+`POST /shipping/profiles/create-direct`. Profiles left on the old per-date names
+are what `wrong_profile` and the week plan's emptied list report.
 
 ## Canonical profile structure
 
-Every date-based preorder profile has an identical shape, verified from live
-Shopify GraphQL. New profiles must replicate it exactly.
+Every preorder profile (week or legacy date) has an identical shape, verified
+from live Shopify GraphQL. New profiles replicate it via
+`create_profile_from_template` and `_build_profile_template_input`.
 
 - **Location group:** single location
   `gid://shopify/Location/40052293765` (Kitchen Arts & Letters)
@@ -46,8 +91,10 @@ Shopify GraphQL. New profiles must replicate it exactly.
 | `dhl_ecommerce`  | `gid://shopify/DeliveryCarrierService/57607979141`     |
 | `dhl_express`    | `gid://shopify/DeliveryCarrierService/33373388933`     |
 
-These IDs are stable across all profiles in the store, so the create path can
-reference them directly rather than reading them from a template profile.
+These IDs are stable across all profiles in the store. They are kept in
+`services/shipping_profiles.py` for reference only: the create path no longer
+uses them directly, because it clones carrier methods from a reference profile
+(next sections).
 
 ### US province requirement
 
@@ -75,15 +122,25 @@ World zone (`restOfWorld: true`) needs no provinces.
 > `includeAllProvinces: true` replaces it. There is no longer a province-code
 > list in `services/shipping_profiles.py`.
 
-### Participant services (Path A)
+### Carrier methods are cloned from a reference profile
 
-New profiles are created with `participant: { carrierServiceId }` only, letting
-each carrier account apply its default service selection. We deliberately do not
-replicate each carrier's per-service active flags (e.g. USPS enabling only
-"Priority Mail Express International" and "Priority Mail International"). Carrier
-accounts are store-shared, so new profiles behave identically at checkout. If a
-created profile ever diverges from existing ones at checkout, revisit this and
-replicate `participantServices` explicitly.
+New profiles do not build their carrier methods from the constants above. The
+create path reads the profile named by `SHIPPING_REFERENCE_PROFILE_GID` (a
+known-good, fully serviced profile with US and World zones, such as General)
+and clones its US and World method definitions: participant services, fees and
+flags. Zone geography stays fixed as described above.
+
+It refuses rather than creating a half-serviced profile:
+- `SHIPPING_REFERENCE_PROFILE_GID` unset → error.
+- Reference not found, or it yields no serviced US or World zone → error.
+
+`GET /shipping/profiles/reference-preview` shows what would be cloned without
+creating anything, and `week-apply` runs the same check before any create.
+
+> **Superseded approach (Path A).** Profiles were once created with
+> `participant: { carrierServiceId }` only, letting each carrier account apply
+> its default services. Cloning from the reference replaced it, so new profiles
+> match existing ones at checkout.
 
 ## GraphQL reference
 
@@ -110,8 +167,17 @@ Create a profile: `deliveryProfileCreate(profile: DeliveryProfileInput!)` — se
 
 ## Auth & deployment
 
-- Shopify auth via `shopify_token.get_token_sync()` (OAuth client-credentials);
+- Shopify auth is the OAuth client-credentials grant (`shopify_token.py`), through
+  the async `ShopifyClient`;
   `SHOPIFY_ACCESS_TOKEN` is retired.
 - `preorder-service` deploys to Railway from GitHub; changes land via PR.
-- The admin-dashboard Shipping Profiles UI calls
-  `POST /admin/preorders/shipping/profiles/{assign,remove,reconcile,rename}`.
+- Admin token: `X-Admin-Token` = `PREORDER_ADMIN_TOKEN`.
+- For the endpoints the dashboard calls, see "Endpoints the dashboard calls"
+  above.
+
+## Known risk
+
+Shopify's market-driven shipping becomes mandatory for all shops on
+2027-07-01, and writes to merchant-owned delivery profiles may then succeed
+silently while changing nothing. Whether our week profiles count as app-owned is
+unverified. See DOCS_STATUS Landmine 11.

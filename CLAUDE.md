@@ -5,6 +5,8 @@ Conventions for AI assistants (Claude Code and chat) working in this repo. Keep 
 ## Start here
 - **`docs/BACKEND_HANDOFF.md`** — orientation, working conventions, what is live right now, and the cross-service interfaces that can be broken silently. Read it before changing anything.
 - **`docs/DOCS_STATUS.md`** — the registry of what is known to be wrong, fixed, or contracted. It wins over any other doc in this repo.
+- **`README.md`** is a short, current overview. `docs/archive/` is history only; do not build from it.
+- **Tracking** lives in GitHub Issues at `kitchenartsandletters/kal-ops` (label `proj:preorder-service`, prefix `PRE`). Docs stay the detailed technical record; issues track the work.
 
 ## Branches & deploys
 - **`main` is the live branch.** Railway auto-deploys on merge to `main`; the branch Railway builds is configured in the Railway dashboard, not in this repo. Changes reach production by merging to `main`.
