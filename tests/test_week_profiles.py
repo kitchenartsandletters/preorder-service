@@ -13,6 +13,7 @@ import asyncio
 from datetime import date
 
 import services.week_profiles as wp
+from services.profile_ownership import Ownership
 
 PUB = date(2026, 8, 5)                 # Wednesday
 WEEK_START = date(2026, 8, 2)          # Sunday
@@ -39,7 +40,8 @@ def _restore(saved):
         setattr(wp, name, fn)
 
 
-def run_case(mapping_get, profiles, get_detail, variant_gid_ret, create_ret):
+def run_case(mapping_get, profiles, get_detail, variant_gid_ret, create_ret,
+             merchant_ids=frozenset()):
     calls = {"recorded": [], "deleted": [], "created": 0}
 
     def fake_get_profile_gid_for_week(sb, ws):
@@ -51,6 +53,9 @@ def run_case(mapping_get, profiles, get_detail, variant_gid_ret, create_ret):
 
     def fake_delete(sb, gid):
         calls["deleted"].append(gid)
+
+    async def fake_ownership(client):
+        return Ownership(market_driven_shipping=False, merchant_ids=frozenset(merchant_ids))
 
     async def fake_list(client):
         return profiles
@@ -71,6 +76,7 @@ def run_case(mapping_get, profiles, get_detail, variant_gid_ret, create_ret):
         "record_week_profile": fake_record,
         "delete_week_mapping": fake_delete,
         "list_shipping_profiles": fake_list,
+        "load_ownership": fake_ownership,
         "get_profile_detail": fake_get_detail,
         "get_variant_gid_for_product": fake_variant,
         "create_profile_from_template": fake_create,
@@ -152,3 +158,29 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"FAIL {fn.__name__}: {e!r}"); traceback.print_exc()
     print(f"\n{passed}/{len(fns)} passed")
+
+
+def test_merchant_named_profile_is_not_adopted():
+    """A hand-made (merchant-owned) profile named for the week is never adopted:
+    the service only writes to profiles it owns (market-driven shipping)."""
+    merchant = {"profile_gid": "gid://shopify/DeliveryProfile/HANDMADE", "name": NAME,
+                "is_default": False, "owner": "merchant"}
+    result, calls = run_case(
+        mapping_get=None, profiles=[merchant], get_detail=lambda g: None,
+        variant_gid_ret="gid://shopify/ProductVariant/1",
+        create_ret={"profile_gid": "gid://shopify/DeliveryProfile/NEW", "name": NAME},
+    )
+    assert calls["created"] == 1
+    assert result["profile_gid"] == "gid://shopify/DeliveryProfile/NEW"
+
+
+def test_mapping_to_merchant_profile_is_pruned():
+    result, calls = run_case(
+        mapping_get="gid://shopify/DeliveryProfile/HANDMADE", profiles=[],
+        get_detail=lambda g: {"profile_gid": g, "name": NAME, "is_default": False},
+        variant_gid_ret="gid://shopify/ProductVariant/1",
+        create_ret={"profile_gid": "gid://shopify/DeliveryProfile/NEW", "name": NAME},
+        merchant_ids={"gid://shopify/DeliveryProfile/HANDMADE"},
+    )
+    assert calls["deleted"] == ["gid://shopify/DeliveryProfile/HANDMADE"]
+    assert result["profile_gid"] == "gid://shopify/DeliveryProfile/NEW"

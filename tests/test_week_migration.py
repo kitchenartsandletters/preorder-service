@@ -9,6 +9,7 @@ import asyncio
 from datetime import date
 
 import services.week_migration as wm
+from services.profile_ownership import Ownership
 
 TODAY = date(2026, 8, 9)
 
@@ -174,7 +175,11 @@ def test_apply_single_week_creates_and_assigns():
         calls["resolved"] = (pub_date.isoformat(), product_id)
         return {"profile_gid": "gid://shopify/DeliveryProfile/NEW", "name": "Week of Oct 4–10, 2026"}
 
-    async def fake_assign(client, profile_gid, product_id, variant_gid=None):
+    async def fake_ownership(client):
+        return Ownership(market_driven_shipping=False)
+
+    async def fake_assign(client, profile_gid, product_id, variant_gid=None, ownership=None):
+        assert ownership is not None  # loaded once, passed to every write
         calls["assigned"].append((profile_gid, product_id))
         return []
 
@@ -184,6 +189,7 @@ def test_apply_single_week_creates_and_assigns():
         "preview_reference_clone": fake_preview,
         "find_or_create_profile_for_week": fake_resolve,
         "assign_product_to_profile": fake_assign,
+        "load_ownership": fake_ownership,
     }.items():
         saved[n] = getattr(wm, n)
         setattr(wm, n, f)

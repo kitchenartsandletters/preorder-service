@@ -153,7 +153,8 @@ async def build_week_reconcile(shopify_client: Any, supabase: Any) -> Dict[str, 
     """Fetch inputs and run the week-aware reconcile. Read-only."""
     profiles = await list_shipping_profiles(shopify_client)
     non_default = [p for p in profiles if not p.get("is_default")]
-    profiles_by_name = {p["name"]: p for p in non_default}
+    # A week's profile is always app-owned (services/profile_ownership.py).
+    profiles_by_name = {p["name"]: p for p in non_default if p.get("owner") != "merchant"}
 
     product_profile_map: Dict[int, Dict[str, str]] = {}
     for p in non_default:

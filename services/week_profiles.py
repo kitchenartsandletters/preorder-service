@@ -14,8 +14,11 @@ Resolution order for a pub date:
   1. Mapping table — if week_start maps to a profile that still exists, use it.
      (A mapping row whose Shopify profile was deleted is pruned and we fall
      through.)
-  2. Adopt by name — a profile already named for the week but not yet mapped
-     (e.g. created manually) is recorded and returned.
+  2. Adopt by name — an APP-owned profile already named for the week but not
+     yet mapped is recorded and returned. A merchant-owned (hand-made) profile
+     is never adopted: under market-driven shipping this service writes only to
+     profiles it owns (docs/market_driven_shipping.md). A mapping that points
+     at a merchant-owned profile is pruned like a stale one.
   3. Create — mint a new profile from the reference template, record the
      mapping, return it.
 """
@@ -33,6 +36,7 @@ from services.shipping_profiles import (
     get_variant_gid_for_product,
     create_profile_from_template,
 )
+from services.profile_ownership import load_ownership
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +112,14 @@ async def find_or_create_profile_for_week(
 
     # 1. Canonical mapping
     mapped_gid = get_profile_gid_for_week(supabase, week_start)
+    ownership = await load_ownership(shopify_client)
+    if mapped_gid and ownership.is_merchant(mapped_gid):
+        logger.warning(
+            f"[week_resolver] mapping for {week_start.isoformat()} -> {mapped_gid} points at a "
+            f"merchant-owned profile; pruning it so the week gets an app-owned profile."
+        )
+        delete_week_mapping(supabase, mapped_gid)
+        mapped_gid = None
     if mapped_gid:
         profile = await _get_profile_if_exists(shopify_client, mapped_gid)
         if profile:
@@ -123,7 +135,8 @@ async def find_or_create_profile_for_week(
     # 2. Adopt an existing, unmapped profile named for this week
     profiles = await list_shipping_profiles(shopify_client)
     for p in profiles:
-        if not p.get("is_default") and p.get("name") == target_name:
+        if (not p.get("is_default") and p.get("name") == target_name
+                and p.get("owner") != "merchant"):
             logger.info(f"[week_resolver] adopting existing profile {p['profile_gid']} for {target_name!r}")
             record_week_profile(supabase, p["profile_gid"], week_start)
             p["week_start"] = week_start.isoformat()
