@@ -180,4 +180,6 @@ Create a profile: `deliveryProfileCreate(profile: DeliveryProfileInput!)` — se
 Shopify's market-driven shipping becomes mandatory for all shops on
 2027-07-01, and writes to merchant-owned delivery profiles may then succeed
 silently while changing nothing. Whether our week profiles count as app-owned is
-unverified. See DOCS_STATUS Landmine 11.
+unverified. The audit, the recommended path (an app-owned profile integration)
+and the phases are in `docs/market_driven_shipping.md`; see also DOCS_STATUS
+Landmine 11. Until that ships, nobody opts the shop into market-driven shipping.
