@@ -13,7 +13,7 @@ against the live system in this pass. It is not an endorsement. Prefer reading
 the code (`shopify_token.py`, `classification/engine.py`, the live Supabase
 views) over trusting an unaudited doc.
 
-Last updated: 2026-12-07 (docs refresh: README replaced and old one archived; shipping_profiles.md rewritten for the week model; missing rows added)
+Last updated: 2026-12-07 (market-driven shipping plan added; docs refresh: README replaced and old one archived; shipping_profiles.md rewritten for the week model; missing rows added)
 
 | Document | Status |
 |---|---|
@@ -29,6 +29,7 @@ Last updated: 2026-12-07 (docs refresh: README replaced and old one archived; sh
 | `docs/archive/README_development_history.md` | **Historical only — do not build from it.** The old 54 KB root README, a phase-by-phase development journal (Phases 1–13, March–June 2026), moved here 2026-12-07 with a banner. Known wrong in places, for example "no Shopify writes" (shipping profiles, cleanup, tagging and intl-solo all write to Shopify) and the weekly release engine workflow (dead, Landmine 1). |
 | `docs/BACKEND_HANDOFF.md` | **Current** orientation and working conventions (2026-11-30). Its "Live right now" table is dated; re-check the hold dates before relying on it. |
 | `docs/branches-and-deploys.md` | **Current.** Same convention as `CLAUDE.md`. |
+| `docs/market_driven_shipping.md` | **Current plan, nothing built** (2026-12-07). Audit of every delivery-profile operation, ownership classification, scopes, the recommended app-owned-profile path and its caveats, and the phases tracked as kal-ops PRE-007 (#19) sub-issues. Ownership is inferred, not yet probed. |
 | `docs/intl_solo.md` | **Current and authoritative** for international cart isolation (live since 2026-11-10). |
 
 ---
@@ -829,6 +830,10 @@ read 2026-09-19. Shopify labels the dates as targets that may shift.
 **Detection:** `shop { features { marketDrivenShipping } }`. The smoke script
 reports it; this is informational and never blocks. Checked 2026-09-21 and
 2026-09-22: `marketDrivenShipping=False`.
+
+**Plan:** `docs/market_driven_shipping.md` (2026-12-07), tracked as kal-ops
+PRE-007 (#19). The merchant rollout began 2026-10-01, so a manual opt-in would
+break us now.
 
 **Needs:**
 1. **Now:** no one opts the shop into market-driven shipping.
