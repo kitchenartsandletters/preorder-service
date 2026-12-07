@@ -7,6 +7,9 @@ Answers, for whatever store SHOP_URL points at:
   - Is the shop on market-driven shipping? (shop.features.marketDrivenShipping)
   - Which access scopes does this app have on it?
   - Which delivery profiles does Shopify count as merchant-owned vs app-owned?
+    "app" means "not merchant-owned": Shopify does not say WHICH app, so a
+    profile made by another app (Printful, Printify, ...) is also "app". Tell
+    ours apart by name ("Week of ..." and this service's per-date names).
     (deliveryProfiles(merchantOwnedOnly: true) vs the unfiltered list)
   - How many variants sit on each profile, and is it the default (General)?
   - Optionally, who owns SHIPPING_REFERENCE_PROFILE_GID.
@@ -158,7 +161,7 @@ def _print_text(s: Dict[str, Any], domain: str) -> None:
         f"{k}={'yes' if v else 'no'}" for k, v in s["scopes_of_interest"].items()))
     print(f"all scopes: {', '.join(s['scopes'])}")
     c = s["counts"]
-    print(f"profiles: {c['merchant']} merchant-owned, {c['app']} app-owned; "
+    print(f"profiles: {c['merchant']} merchant-owned, {c['app']} app-owned (any app); "
           f"{c['merchant_holding_titles']} non-default merchant profiles hold variants")
     if s["reference_profile"]:
         print(f"reference profile {s['reference_profile']['gid']}: "
