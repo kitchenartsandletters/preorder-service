@@ -294,6 +294,38 @@ If the test shows an app profile can't reproduce today's checkout, Option B
 (write market rates through `marketUpdate`, branch on `marketDrivenShipping`)
 is the fallback. It needs `read_markets` and `write_markets`.
 
+## Dev-store result (2026-12-07): PASS
+
+Run by the owner on `kal-dev-tx0rl39f` (market-driven shipping on), following
+`docs/mds_devstore_runbook.md`.
+
+- **API path:** all checks passed. The carrier template was built from the
+  store's carrier services (origin "Shop location"); a week profile
+  ("Week of Jan 17–23, 2027") was created and is app-owned; assign and remove
+  read back correctly; a write to General was refused.
+- **Checkout** (A = Liquid on the week profile, B = Oxygen on the store's
+  market rates, US address):
+
+  | Cart | Cheapest option | Notes |
+  |---|---|---|
+  | B alone | USPS Media Mail $4.39 | 5 options, the store's market rates |
+  | A alone | USPS Media Mail $4.39 | 16 options: every carrier service in the dev template, no duplicates, so only the week profile's rates |
+  | A + B | **$8.78 = $4.39 + $4.39**, shown as "2 shipments" | Each shipment priced by its own source |
+
+  This meets PRE-023 ("keep today's charge"): the preorder is charged its own
+  shipping on top, and is not also charged a market rate.
+- **Notes:**
+  - The new checkout shows a mixed cart as "Your order will arrive in
+    2 shipments", with a delivery estimate for each. For a real preorder the
+    estimate (days, not weeks) will be misleading; same class of issue as
+    today, worth a look in the theme or checkout messaging.
+  - The dev template turns on every carrier service, which is why A alone
+    listed FedEx and more. Production's template is a copy of General's
+    actual services, so live checkout keeps today's options.
+  - An earlier checkout run did not count: the setup had stopped on the
+    location prompt, so nothing was on a week profile and the split came from
+    a product stocked at another location.
+
 ## Phases (each is a kal-ops sub-issue of PRE-007)
 
 | Phase | Work | Needs |
